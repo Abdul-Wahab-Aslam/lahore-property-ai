@@ -1,0 +1,23 @@
+{
+  "model_type": "random_forest",
+  "registered_model": "lahore-house-price",
+  "version": "1",
+  "alias": "champion",
+  "run_id": "455ca62e665d421fb786b0eec2a6480b",
+  "metrics": {
+    "mae": 28.536192028796844,
+    "rmse": 39.71459965109025,
+    "r2": 0.9725785469126287,
+    "mape": 0.07619785874988483
+  },
+  "features": [
+    "size_marla",
+    "bedrooms",
+    "bathrooms",
+    "location_score"
+  ],
+  "train_rows": 480,
+  "sklearn_version": "1.9.1",
+  "python_version": "3.13.18",
+  "trained_at": "2026-12-08T08:13:34+00:00"
+}

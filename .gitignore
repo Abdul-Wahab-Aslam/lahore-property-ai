@@ -1,0 +1,11 @@
+.env
+.venv/
+__pycache__/
+*.pyc
+mlruns/
+mlartifacts/
+*.joblib
+*.pkl
+llmops/logs/
+mlflow.db
+mlops/logs/

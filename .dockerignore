@@ -1,0 +1,14 @@
+.venv/
+.env
+**/__pycache__/
+*.pyc
+mlruns/
+mlartifacts/
+mlflow.db
+mlops/logs/
+mlops/model/
+db/
+*.md
+.git/
+llmops/logs/
+n8n_workflows

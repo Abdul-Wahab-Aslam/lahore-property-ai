@@ -1,0 +1,238 @@
+{
+  "name": "02 - LLM Health Monitor (/report)",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## LLM Health Monitor\nEvery 15 min: `GET /report?hours=1`.\n`healthy == false` (refusal rate, blocked attacks, p95 latency, error rate, failed eval gate) -> alert.\nAPI unreachable -> alert.\nAlerts are **Stop and Error** nodes (red execution). Swap them for Slack / Email / Telegram nodes once you add credentials.",
+        "width": 560,
+        "height": 240
+      },
+      "id": "78357dbc-4619-4074-a05e-c94ff13a61c5",
+      "name": "Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        -300
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 15
+            }
+          ]
+        }
+      },
+      "id": "79c94acf-c414-4c03-994b-f11176a6eb2e",
+      "name": "Every 15 minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "http://api:8000/report?hours=1",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "b8ffae10-3e4c-4890-80ae-8298a14c8f18",
+      "name": "GET /report?hours=1",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        240,
+        0
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "75c67972-f552-466a-9e55-422eda7afb10",
+              "leftValue": "={{ $json.healthy }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "7de5ab75-e967-4362-8c1f-5ede9c1bc628",
+      "name": "Healthy?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        480,
+        -80
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "60729ee9-305f-49c6-a1e9-cf18d978a9d5",
+      "name": "OK - nothing to do",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        740,
+        -180
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "c4907a88-39c2-4021-8391-f9375a4ba828",
+              "name": "alert",
+              "value": "={{ 'LLM health alert: ' + $json.alerts.join('; ') }}",
+              "type": "string"
+            },
+            {
+              "id": "fc9a842c-d666-4f93-ab1b-1babbb920972",
+              "name": "requests",
+              "value": "={{ $json.requests }}",
+              "type": "number"
+            },
+            {
+              "id": "bb096d29-9a8b-4466-81b7-059e26a0ffce",
+              "name": "refusal_rate",
+              "value": "={{ $json.rates.refusal }}",
+              "type": "number"
+            },
+            {
+              "id": "4276ff51-7ef6-42af-a178-dee54d424c08",
+              "name": "p95_latency_s",
+              "value": "={{ $json.latency_s.p95 }}",
+              "type": "number"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "685afb84-a707-43f4-81bd-bb0942a950f3",
+      "name": "Build alert",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        740,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "errorMessage": "={{ $json.alert }}"
+      },
+      "id": "654b9dbc-a520-42d4-bac9-557fe900eeea",
+      "name": "ALERT: LLM unhealthy",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        980,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "errorMessage": "={{ 'Lahore Property AI API unreachable: ' + ($json.error?.message || 'no response') }}"
+      },
+      "id": "2edf4ae8-ea32-4535-a283-ad581a51a5d6",
+      "name": "ALERT: API unreachable",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        480,
+        160
+      ]
+    }
+  ],
+  "connections": {
+    "Every 15 minutes": {
+      "main": [
+        [
+          {
+            "node": "GET /report?hours=1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GET /report?hours=1": {
+      "main": [
+        [
+          {
+            "node": "Healthy?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "ALERT: API unreachable",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Healthy?": {
+      "main": [
+        [
+          {
+            "node": "OK - nothing to do",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build alert": {
+      "main": [
+        [
+          {
+            "node": "ALERT: LLM unhealthy",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "tags": []
+}

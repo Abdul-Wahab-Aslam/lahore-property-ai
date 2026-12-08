@@ -1,0 +1,317 @@
+{
+  "name": "03 - Drift Watchdog (KS test -> retrain)",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Drift Watchdog\nEvery 6 h: `GET /check-drift?window=200` (KS test, live predictions vs training data).\nIf `drift_detected` -> `POST /retrain?reason=drift` (gates still protect the champion) -> wait 3 min -> read `GET /retrain` -> alert with the outcome.\nInsufficient data (< 30 predictions) counts as no drift.",
+        "width": 600,
+        "height": 240
+      },
+      "id": "6a073b36-6912-4ad3-b8a0-69edf922411c",
+      "name": "Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        -320
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 6
+            }
+          ]
+        }
+      },
+      "id": "774f79ee-fc96-49cb-8e5a-60c812c32782",
+      "name": "Every 6 hours",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "http://api:8000/check-drift?window=200",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "f3bebbd9-5e3e-4373-8134-99947c631d63",
+      "name": "GET /check-drift",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        240,
+        0
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "4dc94e48-3c95-42f9-99dd-32c4a809adf3",
+              "leftValue": "={{ $json.drift_detected }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "eebe9271-25cd-4d8f-9ccc-fabb5584eb16",
+      "name": "Drift detected?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        480,
+        -80
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://api:8000/retrain?reason=drift",
+        "options": {
+          "timeout": 60000
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-Key",
+              "value": "={{ $env.ADMIN_API_KEY || '' }}"
+            }
+          ]
+        }
+      },
+      "id": "3f8a13fb-140a-4d0a-8b5a-0f54e72d2827",
+      "name": "POST /retrain",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        740,
+        -180
+      ]
+    },
+    {
+      "parameters": {
+        "amount": 3,
+        "unit": "minutes"
+      },
+      "id": "56770b9e-3107-4615-bf5f-ad298d0b8927",
+      "name": "Wait 3 min",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        980,
+        -180
+      ],
+      "webhookId": "23d6899e-5a72-4e9b-9ca4-d64e6109f03b"
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "http://api:8000/retrain",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "9b4d2fc0-8eca-4d9c-ad27-8f42e205ba10",
+      "name": "GET /retrain (result)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1220,
+        -180
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "554cf6af-ef0c-43b8-9b5b-5e8c829d9b71",
+              "name": "alert",
+              "value": "={{ 'Data drift in ' + $('GET /check-drift').item.json.drifted_features.join(', ') + ' -> retrain ' + $json.status }}",
+              "type": "string"
+            },
+            {
+              "id": "b2318412-868d-47d6-8ce4-d6cf51000c5e",
+              "name": "retrain_status",
+              "value": "={{ $json.status }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "959f68a0-33eb-4bd2-8be5-6a6ee4f9205e",
+      "name": "Build drift alert",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1460,
+        -180
+      ]
+    },
+    {
+      "parameters": {
+        "errorMessage": "={{ $json.alert }}"
+      },
+      "id": "d7c3c3b7-f56c-4d21-a4c9-a25c7476291a",
+      "name": "ALERT: drift",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        1700,
+        -180
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "b529f204-c3bc-462a-af58-9f582ec275f7",
+      "name": "No drift",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        740,
+        40
+      ]
+    },
+    {
+      "parameters": {
+        "errorMessage": "={{ 'Drift check failed: ' + ($json.error?.message || 'no response') }}"
+      },
+      "id": "f9bad2fd-fdc7-4f50-b437-87056307789e",
+      "name": "ALERT: drift check failed",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        480,
+        160
+      ]
+    }
+  ],
+  "connections": {
+    "Every 6 hours": {
+      "main": [
+        [
+          {
+            "node": "GET /check-drift",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GET /check-drift": {
+      "main": [
+        [
+          {
+            "node": "Drift detected?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "ALERT: drift check failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Drift detected?": {
+      "main": [
+        [
+          {
+            "node": "POST /retrain",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "No drift",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "POST /retrain": {
+      "main": [
+        [
+          {
+            "node": "Wait 3 min",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait 3 min": {
+      "main": [
+        [
+          {
+            "node": "GET /retrain (result)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GET /retrain (result)": {
+      "main": [
+        [
+          {
+            "node": "Build drift alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build drift alert": {
+      "main": [
+        [
+          {
+            "node": "ALERT: drift",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "tags": []
+}

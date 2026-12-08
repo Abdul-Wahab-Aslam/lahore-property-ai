@@ -1,0 +1,26 @@
+# ---- Core / LLM client ----
+requests>=2.32
+python-dotenv>=1.0
+pydantic>=2.7
+
+# ---- MLOps: data, training, tracking ----
+# scikit-learn / numpy are pinned EXACTLY so a model pickled in Docker (python:3.13)
+# loads on the host (python 3.15) and vice versa. mlflow client == server version.
+numpy==2.5.5
+scikit-learn==1.9.1
+joblib>=1.4
+pandas>=2.2            # needed by mlflow (training runs in Docker; not used by the API)
+mlflow==3.18.0
+
+# ---- Serving + monitoring ----
+fastapi>=0.115
+uvicorn[standard]>=0.30
+prometheus-client>=0.21
+httpx>=0.27            # FastAPI TestClient / smoke tests
+
+# ---- Drift detection (KS test, Phase 5) ----
+scipy>=1.13
+
+# ---- RAG: PostgreSQL + pgvector ----
+# pg8000 = pure-Python Postgres driver (psycopg binary DLL is blocked by Windows App Control)
+pg8000>=1.31

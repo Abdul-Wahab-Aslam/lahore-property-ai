@@ -1,0 +1,131 @@
+name: llmops
+
+services:
+  # ---------- Vector database (RAG store) ----------
+  postgres:
+    image: pgvector/pgvector:pg17
+    container_name: llmops-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+      TZ: ${TZ}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./db/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # ---------- Workflow orchestration ----------
+  n8n:
+    image: n8nio/n8n
+    container_name: llmops-n8n
+    restart: unless-stopped
+    ports:
+      - "${N8N_PORT:-5678}:5678"
+    environment:
+      GENERIC_TIMEZONE: ${TZ}
+      TZ: ${TZ}
+      N8N_SECURE_COOKIE: "false"          # allow http://localhost login
+      N8N_DIAGNOSTICS_ENABLED: "false"
+      ADMIN_API_KEY: ${ADMIN_API_KEY:-}     # workflows send it as X-API-Key to /reindex and /retrain
+      N8N_BLOCK_ENV_ACCESS_IN_NODE: "false" # lets workflows read {{$env.ADMIN_API_KEY}}
+    extra_hosts:
+      - "host.docker.internal:host-gateway" # reach Ollama / host scripts
+    volumes:
+      - n8n_data:/home/node/.n8n
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # ---------- Metrics ----------
+  prometheus:
+    image: prom/prometheus:v3.0.0
+    container_name: llmops-prometheus
+    restart: unless-stopped
+    ports:
+      - "${PROMETHEUS_PORT:-9090}:9090"
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  # ---------- Experiment tracking + model registry ----------
+  mlflow:
+    build: .
+    image: llmops-app:latest
+    container_name: llmops-mlflow
+    restart: unless-stopped
+    command: >
+      mlflow server
+      --host 0.0.0.0 --port 5000
+      --backend-store-uri sqlite:////mlflow/mlflow.db
+      --artifacts-destination /mlflow/artifacts
+      --allowed-hosts "mlflow,mlflow:*,localhost,localhost:*,127.0.0.1,127.0.0.1:*"
+    ports:
+      - "${MLFLOW_PORT:-5000}:5000"
+    volumes:
+      - mlflow_data:/mlflow
+
+  # ---------- Training job (run on demand / by n8n) ----------
+  #   docker compose run --rm trainer
+  trainer:
+    profiles: ["train"]
+    build: .
+    image: llmops-app:latest
+    command: ["python", "-m", "mlops.train"]
+    environment:
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+      MIN_R2: ${MIN_R2:-0.80}
+    volumes:
+      - ./mlops/data:/app/mlops/data:ro
+      - ./mlops/model:/app/mlops/model        # champion.joblib is written here
+    depends_on:
+      - mlflow
+
+  # ---------- FastAPI prediction + RAG service ----------
+  api:
+    build: .
+    image: llmops-app:latest
+    container_name: llmops-api
+    restart: unless-stopped
+    ports:
+      - "${API_PORT:-8000}:8000"
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      OLLAMA_URL: http://host.docker.internal:11434
+      OLLAMA_MODEL: ${OLLAMA_MODEL}
+      EMBED_MODEL: ${EMBED_MODEL}
+      ADMIN_API_KEY: ${ADMIN_API_KEY:-}
+      MIN_SIMILARITY: ${MIN_SIMILARITY:-0.60}
+      MLFLOW_TRACKING_URI: http://mlflow:5000   # POST /retrain runs mlops.train in this container
+      MIN_R2: ${MIN_R2:-0.80}
+      DRIFT_ALPHA: ${DRIFT_ALPHA:-0.05}
+      DRIFT_MIN_SAMPLES: ${DRIFT_MIN_SAMPLES:-30}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./mlops/model:/app/mlops/model        # hot-reloads on a new champion; writable for POST /retrain
+      - ./mlops/data:/app/mlops/data:ro       # training data = drift reference
+      - ./mlops/logs:/app/mlops/logs          # predictions.jsonl
+      - ./llmops/logs:/app/llmops/logs        # requests.jsonl + eval_results.json
+      - ./docs:/app/docs:ro                   # new docs -> POST /reindex, no rebuild needed
+      - ./prompts:/app/prompts:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mlflow:
+        condition: service_started
+
+volumes:
+  pgdata:
+  n8n_data:
+  prometheus_data:
+  mlflow_data:

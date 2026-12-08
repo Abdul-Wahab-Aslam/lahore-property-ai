@@ -1,0 +1,158 @@
+{
+  "name": "01 - Auto Reindex (docs -> pgvector)",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Auto Reindex\nPOST to the webhook after adding/editing files in `docs/`.\nTest URL: `http://localhost:5678/webhook-test/reindex-docs`\nProduction URL (workflow active): `http://localhost:5678/webhook/reindex-docs`\nSends `X-API-Key` from the n8n container env `ADMIN_API_KEY`.",
+        "width": 520,
+        "height": 200
+      },
+      "id": "50b99013-bd3b-41f6-90ba-8f56ddb560fe",
+      "name": "Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        -260
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "reindex-docs",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "id": "49326dd0-d4d9-4d6f-a084-728479c95972",
+      "name": "Webhook: docs changed",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "ada7a601-c94b-45ba-b350-52ad6586ef02"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://api:8000/reindex",
+        "options": {
+          "timeout": 600000
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-Key",
+              "value": "={{ $env.ADMIN_API_KEY || '' }}"
+            }
+          ]
+        }
+      },
+      "id": "4f3319eb-c27c-4be8-99a3-8820b7e85bc1",
+      "name": "POST /reindex",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        240,
+        0
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "5670e666-29a3-4511-adae-939fe7c7989d",
+              "name": "status",
+              "value": "reindexed",
+              "type": "string"
+            },
+            {
+              "id": "1e397609-b2a9-4bd6-9657-fc2465c64801",
+              "name": "chunks",
+              "value": "={{ $json.chunks }}",
+              "type": "number"
+            },
+            {
+              "id": "197a3b1d-4016-4f7d-8498-9ef63113f56a",
+              "name": "files",
+              "value": "={{ $json.files }}",
+              "type": "number"
+            },
+            {
+              "id": "71439474-c11d-4181-a4bb-021ba6d80ca8",
+              "name": "seconds",
+              "value": "={{ $json.seconds }}",
+              "type": "number"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "a670e01d-6399-40b0-a12d-422b19a65aff",
+      "name": "Reindex OK",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        500,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "errorMessage": "={{ 'Reindex failed: ' + ($json.error?.message || JSON.stringify($json)) }}"
+      },
+      "id": "be439a24-25dd-43d6-ab92-382bd4d4a327",
+      "name": "Reindex FAILED",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        500,
+        100
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook: docs changed": {
+      "main": [
+        [
+          {
+            "node": "POST /reindex",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "POST /reindex": {
+      "main": [
+        [
+          {
+            "node": "Reindex OK",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Reindex FAILED",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "tags": []
+}

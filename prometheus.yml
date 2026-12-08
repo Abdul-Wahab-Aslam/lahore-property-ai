@@ -1,0 +1,16 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  # Prometheus itself
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+
+  # FastAPI service (exposes /metrics). Shows DOWN until the api service exists.
+  - job_name: fastapi
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["api:8000"]                    # when running in Docker (--profile app)
+      - targets: ["host.docker.internal:8000"]   # when running uvicorn on the host
