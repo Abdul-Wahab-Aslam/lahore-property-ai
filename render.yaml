@@ -1,0 +1,34 @@
+# Render Blueprint: Dashboard -> New -> Blueprint -> pick this repo.
+# Free web service (512 MB RAM). Postgres+pgvector = Neon, LLM = Groq, embeddings = Gemini.
+# Secrets marked "sync: false" are asked for once in the Render dashboard; never commit them.
+services:
+  - type: web
+    name: lahore-property-ai
+    runtime: docker
+    plan: free
+    region: singapore                 # closest Render region to Pakistan; pick the same region on Neon
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    # The Dockerfile CMD runs: python -m uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000}
+    # (Render injects PORT, so no dockerCommand override is needed.)
+    healthCheckPath: /                # liveness only; GET /health also checks DB + LLM
+    autoDeploy: true
+    envVars:
+      - key: DATABASE_URL             # Neon connection string, must end with ?sslmode=require
+        sync: false
+      - key: GROQ_API_KEY             # https://console.groq.com/keys
+        sync: false
+      - key: GEMINI_API_KEY           # https://aistudio.google.com/apikey
+        sync: false
+      - key: ADMIN_API_KEY            # protects POST /reindex; Render generates a random value
+        generateValue: true
+      - key: GROQ_MODEL
+        value: llama-3.1-8b-instant
+      - key: MIN_SIMILARITY           # recalibrate for Gemini embeddings with run_evals (see README)
+        value: "0.60"
+      - key: RETRAIN_ENABLED          # no MLflow server and only 512 MB: train locally, commit champion.joblib
+        value: "false"
+      - key: CORS_ORIGINS             # set to your frontend URL, e.g. https://your-app.lovable.app
+        value: "*"
+      - key: TZ
+        value: Asia/Karachi

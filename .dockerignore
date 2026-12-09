@@ -6,7 +6,9 @@ mlruns/
 mlartifacts/
 mlflow.db
 mlops/logs/
-mlops/model/
+mlops/model/*
+!mlops/model/champion.joblib
+!mlops/model/champion.json
 db/
 *.md
 .git/

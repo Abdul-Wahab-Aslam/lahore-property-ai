@@ -25,13 +25,12 @@ from datetime import datetime, timezone
 
 import joblib
 import numpy as np
-import requests
 from fastapi import FastAPI, Header, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Gauge, Histogram, generate_latest
 from pydantic import BaseModel, Field
 
-from llmops import rag
+from llmops import providers, rag
 from llmops.report import build_report
 from llmops.build_index import rebuild_index
 from llmops.db import connect
@@ -40,6 +39,8 @@ from mlops.features import CHAMPION_META_PATH, CHAMPION_PATH, FEATURES, PREDICTI
 
 ADMIN_API_KEY = os.getenv("ADMIN_API_KEY", "")  # if set, /reindex and /retrain require header X-API-Key
 RETRAIN_TIMEOUT_S = int(os.getenv("RETRAIN_TIMEOUT_S", "900"))
+# Training needs MLflow and ~1 GB RAM: disable it on small cloud instances (Render free = 512 MB)
+RETRAIN_ENABLED = os.getenv("RETRAIN_ENABLED", "true").lower() in ("1", "true", "yes")
 
 # ---------------------------------------------------------------- Prometheus metrics
 REQUESTS = Counter("api_requests_total", "HTTP requests", ["method", "endpoint", "status"])
@@ -106,7 +107,7 @@ _retrain_state: dict = {"status": "idle"}
 app = FastAPI(
     title="Lahore Property AI",
     description="House-price prediction (MLOps) + grounded property Q&A over pgvector (LLMOps/RAG).",
-    version="0.5.0",
+    version="0.6.0",
 )
 
 # CORS: lets a browser frontend (React / Lovable) on another origin call the API.
@@ -178,6 +179,13 @@ class AskResponse(BaseModel):
 
 
 # ---------------------------------------------------------------- endpoints
+@app.get("/")
+def root():
+    """Lightweight liveness probe (Render health check) + service info. No DB or LLM calls."""
+    return {"service": "Lahore Property AI", "version": app.version, "docs": "/docs",
+            "model_loaded": CHAMPION_PATH.exists(), **providers.describe()}
+
+
 def _require_admin(x_api_key: str | None) -> None:
     if ADMIN_API_KEY and x_api_key != ADMIN_API_KEY:
         raise HTTPException(401, "Invalid or missing X-API-Key")
@@ -193,25 +201,28 @@ def health(response: Response):
             cur = conn.cursor()
             cur.execute("SELECT to_regclass('public.chunks') IS NOT NULL")
             has_table = cur.fetchone()[0]
-            chunks = 0
+            chunks, index_embed_id = 0, None
             if has_table:
                 cur.execute("SELECT count(*) FROM chunks")
                 chunks = cur.fetchone()[0]
+                cur.execute("SELECT to_regclass('public.index_meta') IS NOT NULL")
+                if cur.fetchone()[0]:
+                    cur.execute("SELECT value FROM index_meta WHERE key = 'embed_id'")
+                    row = cur.fetchone()
+                    index_embed_id = row[0] if row else None
         finally:
             conn.close()
-        checks["database"] = {"ok": chunks > 0, "chunks": chunks,
-                              **({} if chunks else {"error": "no chunks indexed; POST /reindex"})}
+        error = None
+        if not chunks:
+            error = "no chunks indexed; POST /reindex"
+        elif index_embed_id and index_embed_id != providers.EMBED_ID:
+            error = f"index built with {index_embed_id} but queries use {providers.EMBED_ID}; POST /reindex"
+        checks["database"] = {"ok": error is None, "chunks": chunks, "index_embed_id": index_embed_id,
+                              **({"error": error} if error else {})}
     except Exception as e:  # noqa: BLE001 - report any failure as unhealthy
         checks["database"] = {"ok": False, "error": str(e)}
 
-    try:
-        tags = requests.get(f"{rag.OLLAMA_URL}/api/tags", timeout=5).json()
-        names = {m["name"].split(":")[0] for m in tags.get("models", [])}
-        missing = [m for m in (rag.CHAT_MODEL, rag.EMBED_MODEL) if m.split(":")[0] not in names]
-        checks["ollama"] = {"ok": not missing, "url": rag.OLLAMA_URL,
-                            **({"missing_models": missing} if missing else {})}
-    except Exception as e:  # noqa: BLE001
-        checks["ollama"] = {"ok": False, "url": rag.OLLAMA_URL, "error": str(e)}
+    checks.update(providers.health())  # Ollama locally; Groq / Gemini / HF when their keys are set
 
     try:
         model, meta = champion.get()
@@ -342,7 +353,11 @@ def _run_training(reason: str, force: bool) -> None:
             status = "promoted"
         elif "REJECTED" in out:
             status = "rejected"  # a quality gate kept the current champion: a valid outcome
-        _retrain_state.update(exit_code=proc.returncode, output_tail=out.splitlines()[-15:])
+        # Training summary (stdout) first; stderr only matters when the run crashed
+        tail = proc.stdout.strip().splitlines()[-12:]
+        if status == "failed":
+            tail += proc.stderr.strip().splitlines()[-10:]
+        _retrain_state.update(exit_code=proc.returncode, output_tail=tail)
     except subprocess.TimeoutExpired:
         _retrain_state.update(exit_code=None, output_tail=[f"timed out after {RETRAIN_TIMEOUT_S}s"])
     except Exception as e:  # noqa: BLE001
@@ -357,6 +372,8 @@ def _run_training(reason: str, force: bool) -> None:
 def retrain(reason: str = "manual", force: bool = False, x_api_key: str | None = Header(default=None)):
     """Start training in the background (n8n calls this when drift is detected). Poll GET /retrain."""
     _require_admin(x_api_key)
+    if not RETRAIN_ENABLED:
+        raise HTTPException(503, "Retraining is disabled in this deployment (RETRAIN_ENABLED=false). Train locally.")
     if not _retrain_lock.acquire(blocking=False):
         raise HTTPException(409, "A training run is already in progress")
     _retrain_state.clear()

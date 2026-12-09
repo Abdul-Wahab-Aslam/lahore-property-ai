@@ -545,3 +545,28 @@ Then import the three workflows (see `n8n_workflows/README.md`).
 | `/retrain` status `failed`, `Connection refused mlflow:5000` | `docker compose up -d mlflow` |
 | `/retrain` `PermissionError` on `mlops/model` | Linux host: `sudo chown -R 1000 mlops/model` |
 | Trainer still fails on `Untrusted types` with a new model type | `skops_trusted_types()` lists the types; if a non-sklearn/numpy type appears, it is refused on purpose. Review it before adding a prefix |
+
+## Post-phase: cloud deployment (Render + Neon + Groq/Gemini)
+
+### Files
+
+| File | Change |
+|---|---|
+| `llmops/providers.py` (new) | `chat()` and `embed()` for Ollama (default), Groq (OpenAI-compatible), Gemini `gemini-embedding-001` (768-dim via `outputDimensionality`) and Hugging Face feature extraction. Auto-selected by `GROQ_API_KEY` / `GEMINI_API_KEY` / `HF_API_TOKEN`, or set `LLM_PROVIDER` / `EMBED_PROVIDER`. `health()` makes no token-spending calls |
+| `llmops/rag.py` | `embed()` and `generate()` delegate to providers; token counts normalized |
+| `llmops/build_index.py` | Writes `index_meta(embed_id)` so the API can detect an index built with a different embedding model |
+| `llmops/db.py` | `?sslmode=require` in `DATABASE_URL` → verified TLS (needed for Neon) |
+| `app/main.py` (v0.6.0) | `GET /` liveness + provider info; `/health` uses provider checks and flags embedding mismatches; `RETRAIN_ENABLED` switch; `/retrain` output tail shows the training summary first; unused `requests` import removed |
+| `Dockerfile` | CMD honours `$PORT` (falls back to 8000); `GIT_PYTHON_REFRESH=quiet` |
+| `.gitignore` / `.dockerignore` | `mlops/model/champion.joblib` (5.6 MB) is now committed and baked into the image |
+| `render.yaml` (new) | Free Docker web service in Singapore, health check `/`, secrets with `sync: false`, generated `ADMIN_API_KEY`, `RETRAIN_ENABLED=false` |
+
+### Test results (2026-12-09)
+
+| Check | Result |
+|---|---|
+| Local stack after refactor (Ollama) | `/health` 200, `/reindex` 25 chunks with `embed_id=ollama:nomic-embed-text`, `/predict` 593.9 lakh |
+| Mocked Groq / Gemini / HF requests | Correct URLs, auth headers, `temperature 0`, `RETRIEVAL_DOCUMENT`/`RETRIEVAL_QUERY`, 768 dims, Gemini batches of 100 |
+| Render simulation (`docker run -m 512m -e PORT=10000`, no volumes) | `/` shows groq + gemini, `/predict` 593.9 lakh from the baked-in champion, `/retrain` 503 (disabled), **157 MiB** memory |
+| Accidental local `/retrain` during testing | `rejected` by Gate 2: champion stayed v1. This exposed the GitPython warning that hid the summary (fixed) |
+| Not tested | Real Groq, Gemini and Neon calls (no keys on the dev machine); `MIN_SIMILARITY` not yet recalibrated for Gemini |

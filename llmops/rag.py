@@ -1,41 +1,32 @@
-"""RAG core: embed -> retrieve from pgvector -> generate grounded answer with Ollama."""
+"""RAG core: embed -> retrieve from pgvector -> generate a grounded answer.
 
-import os
+LLM and embeddings come from llmops/providers.py: local Ollama by default,
+Groq / Gemini / Hugging Face when their API keys are set (cloud deploy).
+"""
+
 import time
 import uuid
 from pathlib import Path
 
-import requests
 from dotenv import load_dotenv
 
-from llmops import guardrails, monitoring
+from llmops import guardrails, monitoring, providers
 from llmops.db import connect, to_pgvector
 
 load_dotenv()
 
-OLLAMA_URL = os.getenv("OLLAMA_URL", "http://127.0.0.1:11434")
-CHAT_MODEL = os.getenv("OLLAMA_MODEL", "llama3.2")
-EMBED_MODEL = os.getenv("EMBED_MODEL", "nomic-embed-text")
-EMBED_DIM = 768
+# Re-exported for existing callers (health checks, evals, build_index)
+OLLAMA_URL = providers.OLLAMA_URL
+CHAT_MODEL = providers.CHAT_MODEL
+EMBED_MODEL = providers.EMBED_MODEL
+EMBED_DIM = providers.EMBED_DIM
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_PROMPT = ROOT / "prompts" / "rag_v2.txt"
 
-# nomic-embed-text is trained with task prefixes; using them improves retrieval.
-PREFIX = {"document": "search_document: ", "query": "search_query: "}
-
 
 def embed(texts: list[str], kind: str = "document") -> list[list[float]]:
-    """Return one 768-dim embedding per text using Ollama's /api/embed."""
-    resp = requests.post(
-        f"{OLLAMA_URL}/api/embed",
-        json={"model": EMBED_MODEL, "input": [PREFIX[kind] + t for t in texts]},
-        timeout=120,
-    )
-    resp.raise_for_status()
-    vectors = resp.json()["embeddings"]
-    if any(len(v) != EMBED_DIM for v in vectors):
-        raise ValueError(f"Expected {EMBED_DIM}-dim embeddings from {EMBED_MODEL}")
-    return vectors
+    """Return one 768-dim embedding per text from the configured provider."""
+    return providers.embed(texts, kind)
 
 
 def retrieve(question: str, k: int = 3) -> list[dict]:
@@ -72,21 +63,8 @@ def build_user_message(question: str, chunks: list[dict]) -> str:
 
 
 def generate(system_prompt: str, user_message: str) -> dict:
-    resp = requests.post(
-        f"{OLLAMA_URL}/api/chat",
-        json={
-            "model": CHAT_MODEL,
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_message},
-            ],
-            "stream": False,
-            "options": {"temperature": 0},
-        },
-        timeout=300,
-    )
-    resp.raise_for_status()
-    return resp.json()
+    """Returns {text, prompt_tokens, completion_tokens, model} from Ollama or Groq."""
+    return providers.chat(system_prompt, user_message)
 
 
 def answer(
@@ -151,9 +129,9 @@ def answer(
         # 4. Generation
         system_prompt = Path(prompt_file).read_text(encoding="utf-8")
         data = generate(system_prompt, build_user_message(question, chunks))
-        result["prompt_tokens"] = data.get("prompt_eval_count", 0)
-        result["completion_tokens"] = data.get("eval_count", 0)
-        text = data["message"]["content"].strip()
+        result["prompt_tokens"] = data["prompt_tokens"]
+        result["completion_tokens"] = data["completion_tokens"]
+        text = data["text"].strip()
 
         # 5. Output guardrail
         if guard:

@@ -5,6 +5,8 @@ __pycache__/
 mlruns/
 mlartifacts/
 *.joblib
+# ...except the promoted champion (5.6 MB), so cloud deploys serve it without MLflow
+!mlops/model/champion.joblib
 *.pkl
 llmops/logs/
 mlflow.db

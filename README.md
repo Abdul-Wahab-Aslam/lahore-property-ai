@@ -93,7 +93,7 @@ question ──▶ embed("search_query: …") ──▶ SELECT … ORDER BY embe
 
 | Layer | Technology | Why |
 |---|---|---|
-| LLM inference | **Ollama**: `llama3.2` (3B) | Free, local, private, OpenAI-style HTTP API |
+| LLM inference | **Ollama**: `llama3.2` (3B), or **Groq** `llama-3.1-8b-instant` in the cloud | Free, local, private; Groq keeps the cloud container under 512 MB |
 | Embeddings | **nomic-embed-text** (768-dim) | Strong open embedding model, task-prefix aware |
 | Vector store | **PostgreSQL 17 + pgvector** (HNSW, cosine) | One database for vectors plus relational data, with plain SQL |
 | DB driver | **pg8000** (pure Python) | Works under strict Windows Application Control (no native DLLs) |
@@ -115,6 +115,7 @@ LLMOps Project/
 ├── Dockerfile                  # one image: api · trainer · mlflow server
 ├── docker-compose.yml          # postgres(pgvector) · n8n · prometheus · mlflow · api · trainer
 ├── prometheus.yml              # scrape config
+├── render.yaml                 # Render Blueprint (free cloud deploy)
 ├── requirements.txt
 ├── .env.example                # copy to .env
 ├── db/init.sql                 # CREATE EXTENSION vector
@@ -129,6 +130,7 @@ LLMOps Project/
 │   └── rag_v2.txt                  # grounded, cited, injection-resistant RAG prompt
 ├── llmops/
 │   ├── db.py                   # pg8000 connection + vector literal helper
+│   ├── providers.py            # Ollama (local) or Groq / Gemini / HF (cloud) for chat + embeddings
 │   ├── rag.py                  # embed → retrieve → generate
 │   ├── build_index.py          # docs → chunks → embeddings → pgvector (also POST /reindex)
 │   ├── ask_rag.py              # CLI for RAG questions (--no-guard to compare)
@@ -148,7 +150,7 @@ LLMOps Project/
 │   ├── train.py                # MLflow runs → gates → registry @champion → champion.joblib
 │   ├── check_drift.py          # KS test: predictions.jsonl vs training data (exit 1 = drift)
 │   ├── simulate_traffic.py     # normal / drifted /predict traffic for demos
-│   ├── model/                  # champion.joblib + champion.json (git-ignored)
+│   ├── model/                  # champion.joblib + champion.json (committed for cloud deploy)
 │   └── logs/                   # predictions.jsonl · drift_report.json (git-ignored)
 ├── n8n_workflows/              # 3 importable workflows + setup guide
 │   ├── 01_auto_reindex.json
@@ -236,6 +238,7 @@ Example output:
 
 | Method | Path | Request | Response |
 |---|---|---|---|
+| `GET` | `/` | n/a | service info: version, model loaded, active LLM and embedding providers (liveness probe) |
 | `GET` | `/health` | n/a | `{status, checks: {database, ollama, model}}`: **200** if all OK, **503** if degraded |
 | `POST` | `/predict` | `{size_marla, bedrooms, bathrooms, location_score}` | `{price_lakh, price_crore, price_pkr, model_type, model_version}` |
 | `POST` | `/ask` | `{question, k=3}` | `{request_id, answer, status, guardrail, flags, top_similarity, sources[], prompt_tokens, completion_tokens, latency_s}` |
@@ -568,9 +571,49 @@ Each HTTP node has an **error output**, so "API down" becomes an alert instead o
 
 ---
 
+## ☁️ 24/7 Free Cloud Deployment (Render + Neon pgvector + Groq)
+
+The same code runs locally (Docker + Ollama) **and** in the cloud. Providers are picked by environment variables, so nothing local changes:
+
+| Piece | Local (default) | Cloud (when keys are set) |
+|---|---|---|
+| Chat LLM | Ollama `llama3.2` | **Groq** `llama-3.1-8b-instant` (`GROQ_API_KEY`) |
+| Embeddings (768-dim) | Ollama `nomic-embed-text` | **Gemini** `gemini-embedding-001` (`GEMINI_API_KEY`) or **Hugging Face** `all-mpnet-base-v2` (`HF_API_TOKEN`) |
+| Vector DB | pgvector container | **Neon** serverless Postgres + pgvector (`DATABASE_URL`, `sslmode=require`) |
+| Price model | `champion.joblib` from the trainer | the same `champion.joblib`, committed to git and baked into the image (no MLflow server needed) |
+| API host | `docker compose` | **Render** free web service via [`render.yaml`](render.yaml) |
+
+**Why it fits in 512 MB:** no model weights live in the container; the LLM and embeddings are remote API calls. Measured with `docker run -m 512m`: **157 MiB** with the RandomForest loaded.
+
+### Steps
+
+1. **Neon:** create a free project at [neon.tech](https://neon.tech) (region *AWS Asia Pacific (Singapore)*). Copy the connection string; it must end with `?sslmode=require`. pgvector is enabled automatically by the index builder (`CREATE EXTENSION IF NOT EXISTS vector`).
+2. **Keys:** Groq at [console.groq.com/keys](https://console.groq.com/keys), Gemini at [aistudio.google.com/apikey](https://aistudio.google.com/apikey). Both have free tiers.
+3. **Render:** **New → Blueprint →** pick this GitHub repo. Render reads `render.yaml` and asks for `DATABASE_URL`, `GROQ_API_KEY` and `GEMINI_API_KEY`. `ADMIN_API_KEY` is generated for you (find it under *Environment*).
+4. **Build the cloud index** (once, and after every change to `docs/`):
+   ```powershell
+   Invoke-RestMethod -Method Post https://<your-service>.onrender.com/reindex -Headers @{"X-API-Key"="<ADMIN_API_KEY>"}
+   ```
+5. **Check:** `https://<your-service>.onrender.com/health` should be 200, with `index_embed_id: gemini:gemini-embedding-001`. Swagger UI is at `/docs`.
+
+### Things to know
+
+- **Free instances sleep** after about 15 minutes without traffic, and the first request then takes about 30–60 s (cold start). For "always on", ping `/` every 10 minutes (e.g. UptimeRobot); 750 free instance-hours a month covers one service. Neon's free compute also scales to zero and wakes in under a second.
+- **Embeddings must match the index.** Gemini vectors and nomic vectors live in different spaces. The index stores the model that built it (`index_meta.embed_id`), and `/health` reports a mismatch instead of returning silently wrong results. After switching provider, call `POST /reindex`.
+- **Re-check the similarity cutoff.** `MIN_SIMILARITY=0.60` was calibrated on nomic-embed-text. Run the eval gate against the cloud setup from your laptop (pure-Python, no Docker needed):
+  ```powershell
+  $env:DATABASE_URL="<neon url>"; $env:GROQ_API_KEY="<key>"; $env:GEMINI_API_KEY="<key>"
+  python -m llmops.run_evals
+  ```
+  Then adjust `MIN_SIMILARITY` on Render if facts are refused or off-topic answers slip through.
+- **Retraining stays local** (`RETRAIN_ENABLED=false` on Render: no MLflow server and too little RAM). Retrain with `docker compose run --rm trainer`, commit the new `mlops/model/champion.*`, and push. Render redeploys automatically.
+- **Logs are ephemeral** on Render's free tier: `requests.jsonl` and `predictions.jsonl` reset on every deploy or restart, so `/report` and `/check-drift` describe the current instance only.
+
+---
+
 ## 📤 Push to GitHub
 
-`.gitignore` already excludes `.env`, `.venv/`, logs, `mlruns/`, `mlflow.db` and `*.joblib`, so secrets and generated artifacts stay local.
+`.gitignore` already excludes `.env`, `.venv/`, logs, `mlruns/` and `mlflow.db`, so secrets and generated artifacts stay local. The only model file committed is `mlops/model/champion.joblib` (5.6 MB), which the cloud deploy serves.
 
 ```powershell
 git init

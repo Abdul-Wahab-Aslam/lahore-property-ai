@@ -7,7 +7,7 @@ Usage (from project root):
 from pathlib import Path
 
 from llmops.db import connect, to_pgvector
-from llmops.rag import EMBED_DIM, EMBED_MODEL, embed
+from llmops.providers import EMBED_DIM, EMBED_ID, EMBED_MODEL, embed
 
 DOCS_DIR = Path(__file__).resolve().parent.parent / "docs"
 
@@ -24,6 +24,10 @@ CREATE TABLE IF NOT EXISTS chunks (
 );
 CREATE INDEX IF NOT EXISTS chunks_embedding_hnsw
     ON chunks USING hnsw (embedding vector_cosine_ops);
+CREATE TABLE IF NOT EXISTS index_meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 """
 
 
@@ -57,6 +61,12 @@ def rebuild_index() -> dict:
             "INSERT INTO chunks (source, chunk_index, content, embedding) VALUES (%s, %s, %s, %s::vector)",
             [(s, i, c, to_pgvector(v)) for (s, i, c), v in zip(rows, vectors)],
         )
+        # Remember which embedding model built the index: queries must use the same one
+        cur.execute(
+            "INSERT INTO index_meta (key, value) VALUES ('embed_id', %s) "
+            "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+            (EMBED_ID,),
+        )
         conn.commit()
         cur.execute("SELECT source, count(*) FROM chunks GROUP BY source ORDER BY source")
         per_file = {source: n for source, n in cur.fetchall()}
@@ -64,11 +74,11 @@ def rebuild_index() -> dict:
         dims = cur.fetchone()[0]
     finally:
         conn.close()
-    return {"chunks": sum(per_file.values()), "files": per_file, "dims": dims, "embed_model": EMBED_MODEL}
+    return {"chunks": sum(per_file.values()), "files": per_file, "dims": dims, "embed_model": EMBED_MODEL, "embed_id": EMBED_ID}
 
 
 def main() -> None:
-    print(f"Embedding docs from {DOCS_DIR} with {EMBED_MODEL} ...")
+    print(f"Embedding docs from {DOCS_DIR} with {EMBED_ID} ...")
     result = rebuild_index()
     for source, n in result["files"].items():
         print(f"  {source:<20} {n} chunks")

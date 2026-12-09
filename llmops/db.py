@@ -6,10 +6,14 @@ pg8000 is used instead of psycopg because it needs no native DLL
 Config, in order of precedence:
   1. DATABASE_URL   e.g. postgresql://user:pass@postgres:5432/property_rag  (set in docker-compose)
   2. POSTGRES_HOST / POSTGRES_PORT / POSTGRES_USER / POSTGRES_PASSWORD / POSTGRES_DB  (from .env)
+
+Cloud databases (Neon, Supabase, ...) need TLS: add ?sslmode=require to DATABASE_URL.
+The certificate is then verified against the system CA store (stricter than libpq's "require").
 """
 
 import os
-from urllib.parse import unquote, urlparse
+import ssl
+from urllib.parse import parse_qs, unquote, urlparse
 
 import pg8000.dbapi
 from dotenv import load_dotenv
@@ -23,6 +27,8 @@ def connect() -> pg8000.dbapi.Connection:
     url = os.getenv("DATABASE_URL")
     if url:
         u = urlparse(url)
+        sslmode = parse_qs(u.query).get("sslmode", ["disable"])[0]
+        ssl_context = ssl.create_default_context() if sslmode in ("require", "verify-ca", "verify-full") else None
         return pg8000.dbapi.connect(
             host=u.hostname,
             port=u.port or 5432,
@@ -30,6 +36,7 @@ def connect() -> pg8000.dbapi.Connection:
             password=unquote(u.password or ""),
             database=u.path.lstrip("/"),
             timeout=CONNECT_TIMEOUT_S,
+            ssl_context=ssl_context,
         )
     return pg8000.dbapi.connect(
         host=os.getenv("POSTGRES_HOST", "localhost"),
