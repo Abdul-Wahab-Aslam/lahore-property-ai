@@ -27,6 +27,7 @@ import joblib
 import numpy as np
 import requests
 from fastapi import FastAPI, Header, HTTPException, Request, Response
+from fastapi.middleware.cors import CORSMiddleware
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Gauge, Histogram, generate_latest
 from pydantic import BaseModel, Field
 
@@ -106,6 +107,16 @@ app = FastAPI(
     title="Lahore Property AI",
     description="House-price prediction (MLOps) + grounded property Q&A over pgvector (LLMOps/RAG).",
     version="0.5.0",
+)
+
+# CORS: lets a browser frontend (React / Lovable) on another origin call the API.
+# Default "*" = any origin; restrict in production, e.g. CORS_ORIGINS=https://myapp.lovable.app
+CORS_ORIGINS = [o.strip() for o in os.getenv("CORS_ORIGINS", "*").split(",") if o.strip()]
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=CORS_ORIGINS,
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
 
 
