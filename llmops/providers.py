@@ -16,27 +16,41 @@ Cloud providers keep the container tiny (no model weights in RAM), which is what
 embedding model: switching provider requires POST /reindex (GET /health checks this).
 """
 
+import logging
 import os
 
 import requests
 from dotenv import load_dotenv
 
 load_dotenv()
+log = logging.getLogger("uvicorn.error")
 
 EMBED_DIM = 768
+
+
+def _clean(value: str) -> str:
+    """Trim whitespace/quotes that often sneak into dashboard env vars."""
+    return value.strip().strip('"').strip("'")
 
 # ---------------------------------------------------------------- configuration
 OLLAMA_URL = os.getenv("OLLAMA_URL", "http://127.0.0.1:11434")
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.2")
 OLLAMA_EMBED_MODEL = os.getenv("EMBED_MODEL", "nomic-embed-text")
 
-GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
-GROQ_BASE_URL = os.getenv("GROQ_BASE_URL", "https://api.groq.com/openai/v1").rstrip("/")
-GROQ_MODEL = os.getenv("GROQ_MODEL", "llama-3.1-8b-instant")
+GROQ_API_KEY = _clean(os.getenv("GROQ_API_KEY", ""))
+# Accept ".../openai/v1", ".../openai/v1/" or a full ".../chat/completions" URL: all become the base URL.
+GROQ_BASE_URL = (_clean(os.getenv("GROQ_BASE_URL") or "https://api.groq.com/openai/v1")
+                 .rstrip("/").removesuffix("/chat/completions"))
+GROQ_MODEL = _clean(os.getenv("GROQ_MODEL") or "llama-3.1-8b-instant")  # or llama-3.3-70b-versatile
 
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
-GEMINI_EMBED_MODEL = os.getenv("GEMINI_EMBED_MODEL", "gemini-embedding-001")
+GEMINI_API_KEY = _clean(os.getenv("GEMINI_API_KEY", ""))
+# "models/gemini-embedding-001" and "gemini-embedding-001" both work.
+GEMINI_EMBED_MODEL = _clean(os.getenv("GEMINI_EMBED_MODEL") or "gemini-embedding-001").removeprefix("models/")
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models"
+if GEMINI_EMBED_MODEL in ("text-embedding-004", "embedding-001"):
+    # Retired by Google (Jan 2026) -> 404 NOT_FOUND. gemini-embedding-001 is the replacement.
+    log.warning("GEMINI_EMBED_MODEL=%s is retired; using gemini-embedding-001", GEMINI_EMBED_MODEL)
+    GEMINI_EMBED_MODEL = "gemini-embedding-001"
 
 HF_API_TOKEN = os.getenv("HF_API_TOKEN", "").strip()
 HF_EMBED_MODEL = os.getenv("HF_EMBED_MODEL", "sentence-transformers/all-mpnet-base-v2")
@@ -55,6 +69,24 @@ NOMIC_PREFIX = {"document": "search_document: ", "query": "search_query: "}
 GEMINI_TASK = {"document": "RETRIEVAL_DOCUMENT", "query": "RETRIEVAL_QUERY"}
 
 
+class ProviderError(RuntimeError):
+    """Upstream API error that keeps the provider's own message (visible in Render logs and /ask 503s)."""
+
+
+def _check(r: requests.Response, what: str) -> None:
+    if r.ok:
+        return
+    hint = {401: "check the API key", 403: "key lacks access", 404: "wrong URL or model name",
+            429: "rate limit / free-tier quota"}.get(r.status_code, "")
+    try:  # Groq and Gemini both return {"error": {"message": ...}}
+        detail = r.json()["error"]["message"]
+    except Exception:  # noqa: BLE001
+        detail = r.text[:400]
+    msg = f"{what} -> HTTP {r.status_code} ({hint or 'see detail'}): {detail}"
+    log.error(msg)
+    raise ProviderError(msg)
+
+
 # ---------------------------------------------------------------- chat
 def chat(system_prompt: str, user_message: str) -> dict:
     """Return {text, prompt_tokens, completion_tokens, model} from the configured LLM (temperature 0)."""
@@ -66,7 +98,7 @@ def chat(system_prompt: str, user_message: str) -> dict:
             json={"model": GROQ_MODEL, "messages": messages, "temperature": 0},
             timeout=60,
         )
-        r.raise_for_status()
+        _check(r, f"Groq chat {GROQ_BASE_URL}/chat/completions model={GROQ_MODEL}")
         data = r.json()
         usage = data.get("usage", {})
         return {"text": data["choices"][0]["message"]["content"],
@@ -108,7 +140,7 @@ def _embed_gemini(texts: list[str], kind: str) -> list[list[float]]:
                                 "outputDimensionality": EMBED_DIM} for t in texts[i:i + 100]]},
             timeout=60,
         )
-        r.raise_for_status()
+        _check(r, f"Gemini embed {GEMINI_EMBED_MODEL}:batchEmbedContents")
         vectors += [e["values"] for e in r.json()["embeddings"]]
     return vectors
 
@@ -118,7 +150,7 @@ def _embed_hf(texts: list[str], kind: str) -> list[list[float]]:
                       headers={"Authorization": f"Bearer {HF_API_TOKEN}"},
                       json={"inputs": texts, "options": {"wait_for_model": True}},
                       timeout=120)
-    r.raise_for_status()
+    _check(r, f"Hugging Face embed {HF_EMBED_MODEL}")
     return r.json()
 
 
