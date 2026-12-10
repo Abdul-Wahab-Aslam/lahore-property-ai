@@ -3,7 +3,9 @@
 Chat (LLM_PROVIDER, auto-detected if unset)
     ollama  local Ollama /api/chat (default; OLLAMA_URL, OLLAMA_MODEL)
     groq    any OpenAI-compatible /chat/completions API, used when GROQ_API_KEY is set
-            (GROQ_MODEL default llama-3.1-8b-instant, GROQ_BASE_URL default https://api.groq.com/openai/v1)
+            (GROQ_MODEL default llama-3.3-70b-versatile, GROQ_BASE_URL default https://api.groq.com/openai/v1)
+            If Groq answers 404 / model_decommissioned for a model, the next one in
+            GROQ_FALLBACK_MODELS (default llama-3.1-8b-instant) is tried and remembered.
 
 Embeddings (EMBED_PROVIDER, auto-detected if unset); all return 768-dim vectors
     ollama  nomic-embed-text via /api/embed (default)
@@ -41,7 +43,11 @@ GROQ_API_KEY = _clean(os.getenv("GROQ_API_KEY", ""))
 # Accept ".../openai/v1", ".../openai/v1/" or a full ".../chat/completions" URL: all become the base URL.
 GROQ_BASE_URL = (_clean(os.getenv("GROQ_BASE_URL") or "https://api.groq.com/openai/v1")
                  .rstrip("/").removesuffix("/chat/completions"))
-GROQ_MODEL = _clean(os.getenv("GROQ_MODEL") or "llama-3.1-8b-instant")  # or llama-3.3-70b-versatile
+GROQ_MODEL = _clean(os.getenv("GROQ_MODEL") or "llama-3.3-70b-versatile")
+GROQ_FALLBACK_MODELS = [m for m in (_clean(x) for x in
+                        (os.getenv("GROQ_FALLBACK_MODELS") or "llama-3.1-8b-instant").split(","))
+                        if m and m != GROQ_MODEL]
+_groq_active_model = GROQ_MODEL  # switches to a fallback once if the configured model is unavailable
 
 GEMINI_API_KEY = _clean(os.getenv("GEMINI_API_KEY", ""))
 # "models/gemini-embedding-001" and "gemini-embedding-001" both work.
@@ -88,23 +94,52 @@ def _check(r: requests.Response, what: str) -> None:
 
 
 # ---------------------------------------------------------------- chat
-def chat(system_prompt: str, user_message: str) -> dict:
-    """Return {text, prompt_tokens, completion_tokens, model} from the configured LLM (temperature 0)."""
-    messages = [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_message}]
-    if LLM_PROVIDER == "groq":
+def _model_unavailable(r: requests.Response) -> bool:
+    """Groq: 404 model_not_found, or 400 model_decommissioned / 'does not exist'."""
+    if r.status_code == 404:
+        return True
+    if r.status_code == 400:
+        try:
+            err = r.json().get("error", {})
+        except Exception:  # noqa: BLE001
+            return False
+        text = f"{err.get('code', '')} {err.get('message', '')}".lower()
+        return any(k in text for k in ("model_not_found", "decommissioned", "does not exist", "not found"))
+    return False
+
+
+def _groq_chat(messages: list[dict]) -> dict:
+    """Chat via Groq; on an unknown/retired model, fall back through GROQ_FALLBACK_MODELS."""
+    global _groq_active_model, CHAT_MODEL
+    candidates = [_groq_active_model] + [m for m in [GROQ_MODEL, *GROQ_FALLBACK_MODELS] if m != _groq_active_model]
+    for i, model in enumerate(candidates):
         r = requests.post(
             f"{GROQ_BASE_URL}/chat/completions",
             headers={"Authorization": f"Bearer {GROQ_API_KEY}"},
-            json={"model": GROQ_MODEL, "messages": messages, "temperature": 0},
+            json={"model": model, "messages": messages, "temperature": 0},
             timeout=60,
         )
-        _check(r, f"Groq chat {GROQ_BASE_URL}/chat/completions model={GROQ_MODEL}")
+        if _model_unavailable(r) and i < len(candidates) - 1:
+            log.warning("Groq model %s unavailable (HTTP %s); falling back to %s",
+                        model, r.status_code, candidates[i + 1])
+            continue
+        _check(r, f"Groq chat {GROQ_BASE_URL}/chat/completions model={model}")
+        if model != _groq_active_model:
+            _groq_active_model = CHAT_MODEL = model  # remember the working model for later calls
         data = r.json()
         usage = data.get("usage", {})
         return {"text": data["choices"][0]["message"]["content"],
                 "prompt_tokens": usage.get("prompt_tokens", 0),
                 "completion_tokens": usage.get("completion_tokens", 0),
-                "model": GROQ_MODEL}
+                "model": model}
+    raise ProviderError("No Groq model available")  # unreachable: the last candidate raises in _check
+
+
+def chat(system_prompt: str, user_message: str) -> dict:
+    """Return {text, prompt_tokens, completion_tokens, model} from the configured LLM (temperature 0)."""
+    messages = [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_message}]
+    if LLM_PROVIDER == "groq":
+        return _groq_chat(messages)
 
     r = requests.post(
         f"{OLLAMA_URL}/api/chat",
@@ -165,7 +200,8 @@ def embed(texts: list[str], kind: str = "document") -> list[list[float]]:
 
 # ---------------------------------------------------------------- health
 def describe() -> dict:
-    return {"llm": {"provider": LLM_PROVIDER, "model": CHAT_MODEL},
+    return {"llm": {"provider": LLM_PROVIDER, "model": CHAT_MODEL,
+                    **({"fallbacks": GROQ_FALLBACK_MODELS} if LLM_PROVIDER == "groq" else {})},
             "embeddings": {"provider": EMBED_PROVIDER, "model": EMBED_MODEL, "dims": EMBED_DIM}}
 
 
@@ -184,7 +220,7 @@ def health() -> dict:
     if LLM_PROVIDER == "groq":
         try:
             r = requests.get(f"{GROQ_BASE_URL}/models", headers={"Authorization": f"Bearer {GROQ_API_KEY}"}, timeout=5)
-            checks["llm"] = {"ok": r.status_code == 200, "provider": "groq", "model": GROQ_MODEL,
+            checks["llm"] = {"ok": r.status_code == 200, "provider": "groq", "model": _groq_active_model,
                              **({} if r.status_code == 200 else {"error": f"HTTP {r.status_code}"})}
         except Exception as e:  # noqa: BLE001
             checks["llm"] = {"ok": False, "provider": "groq", "error": str(e)}

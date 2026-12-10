@@ -129,6 +129,7 @@ def answer(
         # 4. Generation
         system_prompt = Path(prompt_file).read_text(encoding="utf-8")
         data = generate(system_prompt, build_user_message(question, chunks))
+        result["model"] = data["model"]  # actual model used (may be a Groq fallback)
         result["prompt_tokens"] = data["prompt_tokens"]
         result["completion_tokens"] = data["completion_tokens"]
         text = data["text"].strip()

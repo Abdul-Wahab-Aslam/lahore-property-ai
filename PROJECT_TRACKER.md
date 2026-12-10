@@ -570,3 +570,10 @@ Then import the three workflows (see `n8n_workflows/README.md`).
 | Render simulation (`docker run -m 512m -e PORT=10000`, no volumes) | `/` shows groq + gemini, `/predict` 593.9 lakh from the baked-in champion, `/retrain` 503 (disabled), **157 MiB** memory |
 | Accidental local `/retrain` during testing | `rejected` by Gate 2: champion stayed v1. This exposed the GitPython warning that hid the summary (fixed) |
 | Not tested | Real Groq, Gemini and Neon calls (no keys on the dev machine); `MIN_SIMILARITY` not yet recalibrated for Gemini |
+
+### Update 2026-12-11: Groq default model + fallback
+
+- Default `GROQ_MODEL` is now **`llama-3.3-70b-versatile`** (`render.yaml`, `.env.example`, README).
+- If Groq answers **404 `model_not_found`** or **400 `model_decommissioned`**, `providers._groq_chat()` retries with `GROQ_FALLBACK_MODELS` (default `llama-3.1-8b-instant`) and remembers the working model for later calls. The actual model is reported in `/ask` (`model`), `/` and `/health`.
+- 401 (bad key) and 429 (rate limit) do **not** trigger fallback, so real errors still surface.
+- Tests: mocked 200 / 404 / decommissioned / 401 / 429 / all-404 cases behave as designed; both model names reach live Groq (401 without a key, not 404); local Ollama path unchanged.

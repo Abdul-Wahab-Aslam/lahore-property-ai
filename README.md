@@ -93,7 +93,7 @@ question ──▶ embed("search_query: …") ──▶ SELECT … ORDER BY embe
 
 | Layer | Technology | Why |
 |---|---|---|
-| LLM inference | **Ollama**: `llama3.2` (3B), or **Groq** `llama-3.1-8b-instant` in the cloud | Free, local, private; Groq keeps the cloud container under 512 MB |
+| LLM inference | **Ollama**: `llama3.2` (3B), or **Groq** `llama-3.3-70b-versatile` in the cloud | Free, local, private; Groq keeps the cloud container under 512 MB |
 | Embeddings | **nomic-embed-text** (768-dim) | Strong open embedding model, task-prefix aware |
 | Vector store | **PostgreSQL 17 + pgvector** (HNSW, cosine) | One database for vectors plus relational data, with plain SQL |
 | DB driver | **pg8000** (pure Python) | Works under strict Windows Application Control (no native DLLs) |
@@ -577,7 +577,7 @@ The same code runs locally (Docker + Ollama) **and** in the cloud. Providers are
 
 | Piece | Local (default) | Cloud (when keys are set) |
 |---|---|---|
-| Chat LLM | Ollama `llama3.2` | **Groq** `llama-3.1-8b-instant` (`GROQ_API_KEY`) |
+| Chat LLM | Ollama `llama3.2` | **Groq** `llama-3.3-70b-versatile` (`GROQ_API_KEY`), falling back to `llama-3.1-8b-instant` if a model is unavailable |
 | Embeddings (768-dim) | Ollama `nomic-embed-text` | **Gemini** `gemini-embedding-001` (`GEMINI_API_KEY`) or **Hugging Face** `all-mpnet-base-v2` (`HF_API_TOKEN`) |
 | Vector DB | pgvector container | **Neon** serverless Postgres + pgvector (`DATABASE_URL`, `sslmode=require`) |
 | Price model | `champion.joblib` from the trainer | the same `champion.joblib`, committed to git and baked into the image (no MLflow server needed) |

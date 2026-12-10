@@ -23,6 +23,8 @@ services:
       - key: ADMIN_API_KEY            # protects POST /reindex; Render generates a random value
         generateValue: true
       - key: GROQ_MODEL
+        value: llama-3.3-70b-versatile
+      - key: GROQ_FALLBACK_MODELS     # tried in order if Groq returns 404 / decommissioned for GROQ_MODEL
         value: llama-3.1-8b-instant
       - key: MIN_SIMILARITY           # recalibrate for Gemini embeddings with run_evals (see README)
         value: "0.60"
